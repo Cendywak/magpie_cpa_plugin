@@ -1,0 +1,12 @@
+{
+  "name": "magpie-cpa-codex",
+  "version": "0.2.1",
+  "description": "The Codex accounts a CLIProxyAPI (CPA) relay holds, in magpie as its own Codex accounts are: each one's allowance as the built-in Codex card shows it, and requests pinned to it by prefix",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": ["index.mjs", "cpa.mjs", "README.md"],
+  "keywords": ["opencode", "opencode-plugin", "magpie", "cliproxyapi", "cpa", "codex", "quota"],
+  "license": "MIT",
+  "scripts": { "test": "node --test" },
+  "engines": { "node": ">=20" }
+}
