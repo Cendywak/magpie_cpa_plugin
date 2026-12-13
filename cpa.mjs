@@ -7,7 +7,7 @@
 // with an auth_index sends the request with that credential's access token
 // in place of $TOKEN$, the way CPA's own web panel reads the quota.
 //
-// Requests go to CPA's /v1 with a client API key, each pinned to one
+// Inference requests go to CPA's /v1 with a client API key, each pinned to one
 // credential by its prefix (alice/gpt-5.5): CPA serves a prefixed model
 // with that credential alone and sends the model upstream without it. So
 // magpie knows which account served each call, as it does for its own
@@ -393,10 +393,9 @@ export function modelOf(providerID, id, def, url) {
   }
 }
 
-// withPrefix is a JSON request body with its model sent as prefix/model,
-// which CPA serves with that credential alone and sends upstream bare. A
-// body that isn't JSON, or names no model, goes as it came.
-export function withPrefix(text, prefix) {
+// Inference, including hosted web_search, uses prefix/model to pin the
+// credential. CPA's standalone search endpoint expects the bare model ID.
+export function withPrefix(text, prefix, { standaloneSearch = false } = {}) {
   if (!prefix || !text) return text
   let body
   try {
@@ -405,8 +404,14 @@ export function withPrefix(text, prefix) {
     return text
   }
   if (!body || typeof body !== "object" || typeof body.model !== "string" || !body.model) return text
-  if (body.model.startsWith(prefix + "/")) return text
-  body.model = prefix + "/" + body.model
+  const tag = prefix + "/"
+  if (standaloneSearch) {
+    if (!body.model.startsWith(tag)) return text
+    body.model = body.model.slice(tag.length)
+  } else {
+    if (body.model.startsWith(tag)) return text
+    body.model = tag + body.model
+  }
   return JSON.stringify(body)
 }
 
@@ -431,10 +436,9 @@ const ZSTD_REFUSED = new Set([400, 415, 422])
 // the CPAs that refused a zstd body and took it plain, sent plain since
 const plainOnly = new Set()
 
-async function zstdOf(base, to, text) {
+async function zstdOf(base, endpoint, text) {
   if (!zstd || plainOnly.has(base) || Buffer.byteLength(text) < ZSTD_MIN) return null
-  const path = new URL(base).pathname.replace(/\/+$/, "")
-  if (!ZSTD_PATHS.some((p) => to.pathname === path + p)) return null
+  if (!ZSTD_PATHS.includes(endpoint)) return null
   try {
     return await zstd(text, ZSTD_LEVEL === undefined ? {} : { params: { [ZSTD_LEVEL]: 3 } })
   } catch {
@@ -442,20 +446,27 @@ async function zstdOf(base, to, text) {
   }
 }
 
-// relay sends a request the gateway made for the account to CPA, pinned to
-// its credential by prefix
+// relay forwards the gateway's request and streams CPA's response back.
 export async function relay({ base, prefix, apiKey, fetchImpl = fetch }, input, init) {
   const req = new Request(input, init)
   const to = new URL(req.url)
-  if (to.origin !== new URL(base).origin || to.username || to.password) throw new CpaError(`不会把请求发到 CPA 以外的地方：${to.origin}`)
+  const baseURL = new URL(base)
+  if (to.origin !== baseURL.origin || to.username || to.password) throw new CpaError(`不会把请求发到 CPA 以外的地方：${to.origin}`)
   const headers = new Headers(req.headers)
   for (const k of [...headers.keys()]) if (DROPPED.has(k) || k.startsWith("x-magpie-")) headers.delete(k)
   if (apiKey) headers.set("Authorization", "Bearer " + apiKey)
   let body, packed
   if (req.method !== "GET" && req.method !== "HEAD" && req.body) {
-    // an encoded body can't be read for its model, and goes as it came
-    body = headers.has("content-encoding") ? await req.arrayBuffer() : withPrefix(await req.text(), prefix)
-    if (typeof body === "string") packed = await zstdOf(base, to, body)
+    if (headers.has("content-encoding")) {
+      // An encoded body can't be read for its model.
+      body = await req.arrayBuffer()
+    } else {
+      const basePath = baseURL.pathname.replace(/\/+$/, "")
+      const endpoint = to.pathname.startsWith(basePath + "/") ? to.pathname.slice(basePath.length) : ""
+      const standaloneSearch = req.method === "POST" && endpoint.replace(/\/$/, "") === "/v1/alpha/search"
+      body = withPrefix(await req.text(), prefix, { standaloneSearch })
+      packed = await zstdOf(base, endpoint, body)
+    }
   }
   const send = (b, encoding) => {
     const h = new Headers(headers)

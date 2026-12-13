@@ -76,6 +76,8 @@ export async function CpaCodexPlugin(_input, options) {
       const p = (config.provider[ID] ??= {})
       p.name ??= "CPA Codex"
       p.npm ??= NPM
+      // Let CPA run the Responses web_search tool before magpie can replace it.
+      p.searches ??= true
       p.models ??= {}
     },
     provider: {

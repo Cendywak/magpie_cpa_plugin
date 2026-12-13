@@ -259,6 +259,68 @@ test("a request goes to CPA pinned to the account, with CPA's API key", async ()
   await assert.rejects(o.fetch("https://evil.example.com/v1/responses", { method: "POST", body: "{}" }), /不会把请求发到 CPA 以外/)
 })
 
+test("Responses keeps the account, hosted search tool, prior calls and upstream events", async () => {
+  const { getAuth } = await signIn(await plugin(), "codex-bob.json")
+  const model = "gpt-6.3-astra"
+  const previous = { type: "web_search_call", id: "ws_1", status: "completed", action: { type: "search", query: "IANA" } }
+  const request = {
+    model, stream: true,
+    input: [previous, { role: "user", content: "Open the result" }],
+    tools: [{ type: "web_search", external_web_access: true }],
+    include: ["web_search_call.action.sources"],
+  }
+  const item = { ...previous, id: "ws_2", action: { type: "open_page", url: "https://www.iana.org/" } }
+  const events = [
+    { type: "response.web_search_call.completed", item_id: item.id },
+    { type: "response.output_item.done", item },
+    { type: "response.completed", response: { model, output: [item] } },
+  ].map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join("")
+  const sent = []
+  const fetchImpl = async (to, init) => {
+    sent.push({ url: to.href, body: JSON.parse(init.body) })
+    return new Response(events, { headers: { "content-type": "text/event-stream" } })
+  }
+  const hooks = await CpaCodexPlugin({}, { fetchImpl })
+  const o = await hooks.auth.loader(getAuth)
+  const res = await o.fetch(o.baseURL + "/responses", { method: "POST", body: JSON.stringify(request) })
+  assert.deepEqual(sent, [{ url: url + "/v1/responses", body: { ...request, model: `bob/${model}` } }])
+  assert.equal(res.headers.get("content-type"), "text/event-stream")
+  assert.equal(await res.text(), events)
+})
+
+test("standalone search keeps commands and results, stripping only the selected account prefix", async () => {
+  const base = url + "/cpa"
+  const model = "gpt-6.3-astra"
+  const request = {
+    model, id: "turn1", settings: { external_web_access: true },
+    commands: {
+      search_query: [{ q: "IANA example domains" }],
+      open: [{ ref_id: "turn0search0" }],
+      find: [{ ref_id: "turn1view0", pattern: "illustrative" }],
+      click: [{ ref_id: "turn1view0", id: 6 }],
+    },
+  }
+  const reply = { encrypted_output: "opaque", results: [{ ref_id: "turn2view0" }], output: "RFC 2606" }
+  const sent = []
+  const fetchImpl = async (to, init) => {
+    sent.push({ url: to.href, body: JSON.parse(init.body) })
+    return Response.json(reply)
+  }
+  const hooks = await CpaCodexPlugin({}, { fetchImpl })
+  const o = await hooks.auth.loader(async () => ({ type: "api", metadata: { url: base, prefix: "bob" } }))
+  for (const [path, input, expected] of [
+    ["/cpa/v1/alpha/search", model, model],
+    ["/cpa/v1/alpha/search/?x=1", `bob/${model}`, model],
+    ["/cpa/v1/alpha/search", `other/${model}`, `other/${model}`],
+    ["/cpa/v1/alpha/search/extra", model, `bob/${model}`],
+    ["/other/v1/alpha/search", model, `bob/${model}`],
+  ]) {
+    const res = await o.fetch(url + path, { method: "POST", body: JSON.stringify({ ...request, model: input }) })
+    assert.deepEqual(sent.splice(0), [{ url: url + path, body: { ...request, model: expected } }])
+    assert.deepEqual(await res.json(), reply)
+  }
+})
+
 // a long session's turn: its history, as Codex sends it every turn
 function longTurn(model = "gpt-6.1-sol") {
   const input = Array.from({ length: 400 }, (_, i) => ({
@@ -391,5 +453,11 @@ test("CPA unreachable is said, the sign-in kept", async () => {
 test("config names the provider and speaks Responses", async () => {
   const cfg = {}
   await (await plugin()).config(cfg)
-  assert.deepEqual(cfg.provider["cpa-codex"], { name: "CPA Codex", npm: "@ai-sdk/openai", models: {} })
+  assert.deepEqual(cfg.provider["cpa-codex"], { name: "CPA Codex", npm: "@ai-sdk/openai", searches: true, models: {} })
+})
+
+test("an explicit opt-out of hosted search survives the config hook", async () => {
+  const cfg = { provider: { "cpa-codex": { searches: false } } }
+  await (await plugin()).config(cfg)
+  assert.equal(cfg.provider["cpa-codex"].searches, false)
 })

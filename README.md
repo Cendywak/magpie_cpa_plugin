@@ -21,6 +21,10 @@ magpie: cpa-codex/gpt-6.1-sol          （账号 alice@…）
 
 前缀只在插件和 CPA 之间使用。magpie 记录的模型名、计费、OpenAI 那边的额度都还是 `gpt-6.1-sol`，前缀不会出现在这些地方。
 
+**联网搜索**  插件默认在 `cpa-codex` 提供商上声明 `searches: true`。在 magpie 关闭全局代搜（`searchAll`）时，Codex 的 `web_search` 随 `/v1/responses` 交给 CPA，沿用推理账号前缀。具体可用操作取决于上游模型和 CPA 版本。若上游不支持，可在提供商配置中显式设为 `searches: false`。
+
+独立 `web.run` 使用另一条路由。magpie 0.1.6358 的 `upstreamSearches` 排除了插件提供商。如果宿主将 `POST /v1/alpha/search` 交给插件，插件会保留搜索指令和结果，并从 JSON 的 `model` 中去掉当前账号前缀。此时由 CPA 选择账号，可能与推理账号不同。
+
 **压缩**：发往 CPA `/v1/responses` 和 `/v1/responses/compact` 的请求体超过 8 KB 时，插件会先用 zstd（级别 3）压缩，和 Codex 官方客户端直连 ChatGPT 时的做法一样。Codex 每轮都会把整段对话重新发一遍，长会话时一轮有几百 KB，压缩后通常只剩几分之一，能缩短经过代理、Cloudflare 这类慢线路的上传时间。CPA 收到后会自己解压。如果 CPA 版本太旧、不认 zstd，插件会改发不压缩的版本，之后发给这个 CPA 的请求都不再压缩，直到 magpie 重启。
 
 ## 前提
